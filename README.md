@@ -1,6 +1,6 @@
 # GSD.jl
 
-I needed a binary trajectory format for my own simulations in Julia. Having used GSD in Python before and enjoyed its simplicity and features, I decided to create a native Julia implementation rather than wrapping the C library. This package was built extensively with [Claude Code](https://claude.ai/claude-code).
+I needed a binary trajectory format for my own simulations in Julia. Having used GSD in Python before and enjoyed its simplicity and features, I decided to create a native Julia implementation rather than wrapping the C library. This package was built extensively with AI coding agents.
 
 A pure-Julia implementation of the [GSD](https://gsd.readthedocs.io/) (General Simulation Data) binary file format, the native trajectory format for [HOOMD-blue](https://hoomd-blue.readthedocs.io/). No Python, no C dependencies. Reads and writes GSD v1.x/v2.x files and implements the full HOOMD schema.
 
