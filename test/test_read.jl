@@ -36,3 +36,23 @@
     @test e.type_id === 0x09
     @test e.flags === 0x00
 end
+
+@testset "Header" begin
+    open(EXAMPLE_GSD, "r") do io
+        hdr = read_header(io)
+        @test hdr.magic === GSD.GSD_MAGIC
+        @test hdr.gsd_version === UInt32((2 << 16) | 1)  # v2.1
+        @test hdr.application == "hoomd-rs"
+        @test hdr.schema == "hoomd"
+        @test hdr.index_location === UInt64(219760)
+        @test hdr.namelist_location === UInt64(4352)
+        @test hdr.index_allocated_entries === UInt64(1024)
+        @test hdr.namelist_allocated_entries === UInt64(16)
+        @test hdr.schema_version === UInt32((1 << 16) | 4)  # v1.4
+    end
+
+    # Test bad magic
+    @test_throws InvalidGSDFile open(joinpath(@__DIR__, "runtests.jl"), "r") do io
+        read_header(io)
+    end
+end
