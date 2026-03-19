@@ -7,15 +7,28 @@ mutable struct GSDFile
     names::Vector{String}
     name_to_id::Dict{String,UInt16}
     is_open::Bool
+    # Write-related fields
+    _write_buffer::Any   # WriteBuffer or nothing (set by write.jl)
+    _file_end::Int64     # current end of file position
+    max_write_buffer_size::Int  # default 1 MiB
 end
 
 """
-    GSDFile(path, [mode="r"])
+    GSDFile(path, [mode="r"]; application="", schema="", schema_version=(0,0))
 
-Open a GSD file. Supported modes for read-only: `"r"`.
-Write modes (`"w"`, `"x"`, `"a"`, `"r+"`) are added by the write module.
+Open a GSD file.
+
+Modes:
+- `"r"`: read-only
+- `"w"`: create (overwrite existing)
+- `"x"`: exclusive create (error if exists)
+- `"a"`: append (write-only to existing)
+- `"r+"`: read-write on existing
 """
-function GSDFile(path::AbstractString, mode::AbstractString="r")
+function GSDFile(path::AbstractString, mode::AbstractString="r";
+                 application::AbstractString="",
+                 schema::AbstractString="",
+                 schema_version::Tuple{Int,Int}=(0, 0))
     if mode == "r"
         io = open(path, "r")
         try
@@ -24,14 +37,32 @@ function GSDFile(path::AbstractString, mode::AbstractString="r")
                                               hdr.namelist_allocated_entries,
                                               hdr.gsd_version)
             index = read_index(io, hdr.index_location, hdr.index_allocated_entries)
-            return GSDFile(io, String(path), mode, hdr, index, names, name_to_id, true)
+            file_end = _get_file_end(io)
+            return GSDFile(io, String(path), mode, hdr, index, names, name_to_id,
+                           true, nothing, file_end, 1024 * 1024)
         catch
             close(io)
             rethrow()
         end
+    elseif mode == "w"
+        return _create_gsd_file(path, false, application, schema, schema_version)
+    elseif mode == "x"
+        return _create_gsd_file(path, true, application, schema, schema_version)
+    elseif mode == "a"
+        return _open_existing_for_write(path, "a")
+    elseif mode == "r+"
+        return _open_existing_for_write(path, "r+")
     else
-        throw(ArgumentError("unsupported mode: \"$mode\" (read-only supports \"r\")"))
+        throw(ArgumentError("unsupported mode: \"$mode\""))
     end
+end
+
+function _get_file_end(io::IO)
+    pos = position(io)
+    seekend(io)
+    file_end = position(io)
+    seek(io, pos)
+    return Int64(file_end)
 end
 
 """
@@ -45,6 +76,7 @@ For CHARACTER type (type 11), returns a `Vector{String}` by splitting on null by
 """
 function read_chunk(f::GSDFile, frame::Integer, name::AbstractString)
     f.is_open || throw(ArgumentError("file is closed"))
+    f.mode in ("r", "r+") || throw(ArgumentError("file not opened for reading"))
 
     id = get(f.name_to_id, name, nothing)
     id === nothing && throw(KeyError(name))
@@ -59,10 +91,8 @@ function read_chunk(f::GSDFile, frame::Integer, name::AbstractString)
     seek(f.io, entry.location)
 
     if entry.type_id == GSD_CHARACTER_TYPE
-        # CHARACTER type: read raw bytes, split into strings on null bytes
         nbytes = N * M
         raw = read(f.io, nbytes)
-        # Split into N strings, each of length M (null-padded)
         strings = String[]
         for i in 0:N-1
             chunk = raw[i*M+1:(i+1)*M]
@@ -85,9 +115,6 @@ function read_chunk(f::GSDFile, frame::Integer, name::AbstractString)
     elseif M == 1
         return data
     else
-        # Reshape to (M, N) — GSD stores row-major, Julia is column-major
-        # Data on disk: N rows of M columns each (row-major)
-        # We want matrix[col, row] = data[(row-1)*M + col]
         return reshape(data, M, N)
     end
 end
@@ -130,6 +157,9 @@ Base.isopen(f::GSDFile) = f.is_open
 
 function Base.close(f::GSDFile)
     if f.is_open
+        if f.mode in ("w", "x", "a", "r+") && f._write_buffer !== nothing
+            flush(f)
+        end
         close(f.io)
         f.is_open = false
     end
@@ -151,22 +181,16 @@ function gsd_version(f::GSDFile)
 end
 
 """
-    open(::Type{GSDFile}, path, [mode="r"]) do f ... end
+    open(::Type{GSDFile}, path, [mode="r"]; kwargs...) do f ... end
 
 Open a GSD file, execute the block, and ensure the file is closed.
 """
-function Base.open(::Type{GSDFile}, path::AbstractString, mode::AbstractString="r")
-    f = GSDFile(path, mode)
-    try
-        return f
-    catch
-        close(f)
-        rethrow()
-    end
+function Base.open(::Type{GSDFile}, path::AbstractString, mode::AbstractString="r"; kwargs...)
+    GSDFile(path, mode; kwargs...)
 end
 
-function Base.open(func::Function, ::Type{GSDFile}, path::AbstractString, mode::AbstractString="r")
-    f = GSDFile(path, mode)
+function Base.open(func::Function, ::Type{GSDFile}, path::AbstractString, mode::AbstractString="r"; kwargs...)
+    f = GSDFile(path, mode; kwargs...)
     try
         return func(f)
     finally
