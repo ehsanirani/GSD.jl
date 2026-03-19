@@ -1,0 +1,11 @@
+name = "GSD"
+uuid = "c2f358cc-27b3-4ff2-9949-19475b7a0036"
+version = "0.1.0"
+
+[deps]
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]
