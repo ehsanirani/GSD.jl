@@ -2,7 +2,7 @@
 
 I needed a binary trajectory format for my own simulations in Julia. Having used GSD in Python before and enjoyed its simplicity and features, I decided to create a native Julia implementation rather than wrapping the C library. This package was built extensively with AI coding agents.
 
-A pure-Julia implementation of the [GSD](https://gsd.readthedocs.io/) (General Simulation Data) binary file format, the native trajectory format for [HOOMD-blue](https://hoomd-blue.readthedocs.io/). No Python, no C dependencies. Reads and writes GSD v1.x/v2.x files and implements the full HOOMD schema.
+A pure-Julia implementation of the [GSD](https://gsd.readthedocs.io/) (General Simulation Data) binary file format, the native trajectory format for [HOOMD-blue](https://hoomd-blue.readthedocs.io/). No Python, no C dependencies. Reads and writes GSD v1.x/v2.x files and supports the HOOMD schema.
 
 ## Installation
 
@@ -168,8 +168,8 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 ## Compatibility
 
 - GSD format versions 1.x and 2.x (writes v2.1)
-- HOOMD schema versions 1.0 through 1.4
-- Files are compatible with [OVITO](https://www.ovito.org/), Python `gsd`, and HOOMD-blue
+- HOOMD schema version 1.x
+- Tested with [OVITO](https://www.ovito.org/) for visualization
 - Developed and tested with Julia 1.12
 
 ## References
