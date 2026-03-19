@@ -1,0 +1,38 @@
+@testset "Types and Constants" begin
+    @test GSD.GSD_MAGIC === 0x65DF65DF65DF65DF
+    @test GSD.GSD_INITIAL_INDEX_SIZE === 128
+    @test GSD.GSD_INITIAL_NAME_BUFFER_SIZE === 1024
+
+    # Type map
+    @test GSD.GSD_TYPE_MAP[0x01] === UInt8
+    @test GSD.GSD_TYPE_MAP[0x09] === Float32
+    @test GSD.GSD_TYPE_MAP[0x0a] === Float64
+    @test GSD.GSD_TYPE_MAP[0x0b] === Int8  # CHARACTER
+
+    # Type sizes
+    @test GSD.GSD_TYPE_SIZES[0x01] === 1
+    @test GSD.GSD_TYPE_SIZES[0x04] === 8
+    @test GSD.GSD_TYPE_SIZES[0x0a] === 8
+
+    # Reverse lookup
+    @test gsd_type_code(UInt8) === 0x01
+    @test gsd_type_code(Float64) === 0x0a
+    @test gsd_type_code(Int32) === 0x07
+    @test_throws ArgumentError gsd_type_code(Float16)
+
+    # Error types
+    @test InvalidGSDFile("x") isa GSDError
+    @test GSDVersionError("x") isa GSDError
+    @test GSDCorruptError("x") isa GSDError
+    @test GSDNamelistFull("x") isa GSDError
+
+    # IndexEntry
+    e = IndexEntry(UInt64(0), UInt64(10), Int64(256), UInt32(3), UInt16(1), 0x09, 0x00)
+    @test e.frame === UInt64(0)
+    @test e.N === UInt64(10)
+    @test e.location === Int64(256)
+    @test e.M === UInt32(3)
+    @test e.id === UInt16(1)
+    @test e.type_id === 0x09
+    @test e.flags === 0x00
+end
