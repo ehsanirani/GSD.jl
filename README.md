@@ -170,7 +170,7 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 - GSD format versions 1.x and 2.x (writes v2.1)
 - HOOMD schema versions 1.0 through 1.4
 - Files are compatible with [OVITO](https://www.ovito.org/), Python `gsd`, and HOOMD-blue
-- Julia 1.6+
+- Developed and tested with Julia 1.12
 
 ## References
 
