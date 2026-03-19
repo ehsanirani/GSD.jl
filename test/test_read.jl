@@ -87,3 +87,45 @@ end
         @test length(name_to_id) == 15
     end
 end
+
+@testset "Index" begin
+    open(EXAMPLE_GSD, "r") do io
+        hdr = read_header(io)
+        names, name_to_id = read_namelist(io, hdr.namelist_location,
+                                          hdr.namelist_allocated_entries,
+                                          hdr.gsd_version)
+        index = read_index(io, hdr.index_location, hdr.index_allocated_entries)
+
+        # Frame 0 has 15 chunks, frames 1-100 have 5 chunks each
+        # Total: 15 + 100*5 = 515
+        @test length(index) == 515
+
+        # Frame count
+        @test count_frames(index) == 101
+
+        # Find specific chunks
+        step_id = name_to_id["configuration/step"]
+        entry = find_chunk(index, UInt64(0), step_id, hdr.gsd_version)
+        @test entry !== nothing
+        @test entry.frame === UInt64(0)
+        @test entry.id === step_id
+
+        # Find position chunk in frame 50
+        pos_id = name_to_id["particles/position"]
+        entry = find_chunk(index, UInt64(50), pos_id, hdr.gsd_version)
+        @test entry !== nothing
+        @test entry.frame === UInt64(50)
+        @test entry.N === UInt64(116)
+        @test entry.M === UInt32(3)
+        @test entry.type_id === GSD.gsd_type_code(Float32)
+
+        # Non-existent chunk returns nothing
+        @test find_chunk(index, UInt64(200), step_id, hdr.gsd_version) === nothing
+
+        # Validate entries
+        fsize = filesize(EXAMPLE_GSD)
+        for e in index
+            @test validate_entry(e, length(names), fsize)
+        end
+    end
+end
