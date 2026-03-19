@@ -56,3 +56,34 @@ end
         read_header(io)
     end
 end
+
+@testset "Namelist" begin
+    open(EXAMPLE_GSD, "r") do io
+        hdr = read_header(io)
+        names, name_to_id = read_namelist(io, hdr.namelist_location,
+                                          hdr.namelist_allocated_entries,
+                                          hdr.gsd_version)
+        @test length(names) == 15
+        @test "configuration/step" in names
+        @test "configuration/box" in names
+        @test "particles/N" in names
+        @test "particles/typeid" in names
+        @test "particles/types" in names
+        @test "particles/diameter" in names
+        @test "particles/position" in names
+        @test "bonds/N" in names
+        @test "bonds/group" in names
+        @test "bonds/typeid" in names
+        @test "bonds/types" in names
+        @test "log/particles/molecule_id" in names
+        @test "log/particles/bound" in names
+        @test "log/particles/valency" in names
+        @test "log/particles/bound_time" in names
+
+        # Verify name_to_id mapping
+        @test name_to_id["configuration/step"] === UInt16(0)
+        @test name_to_id["configuration/box"] === UInt16(1)
+        @test name_to_id["particles/N"] === UInt16(2)
+        @test length(name_to_id) == 15
+    end
+end
