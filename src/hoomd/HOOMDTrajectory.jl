@@ -431,7 +431,7 @@ function _write_hoomd_data(traj, cfg, particles, bonds, angles, dihedrals, impro
     N = particles.N
     if is_frame_zero
         write_chunk(gsd, "particles/N", N)
-        write_chunk(gsd, "particles/types", particles.types)
+        write_chunk(gsd, "particles/types", _encode_type_names(particles.types))
         _write_vec(gsd, "particles/typeid", particles.typeid)
         _write_mat(gsd, "particles/position", particles.position)
         _write_mat_if_different(gsd, "particles/orientation", particles.orientation, _default_orientation(N))
@@ -445,7 +445,7 @@ function _write_hoomd_data(traj, cfg, particles, bonds, angles, dihedrals, impro
         _write_mat_if_different(gsd, "particles/angmom", particles.angmom, zeros(Float32, 4, N))
         _write_mat_if_different(gsd, "particles/image", particles.image, zeros(Int32, 3, N))
         if !isempty(particles.type_shapes)
-            write_chunk(gsd, "particles/type_shapes", particles.type_shapes)
+            write_chunk(gsd, "particles/type_shapes", _encode_type_names(particles.type_shapes))
         end
     else
         # Delta compression: only write changed data
@@ -522,7 +522,7 @@ function _write_bond_section(gsd, prefix, bd, is_frame_zero)
     bd.N > 0 || return
     write_chunk(gsd, "$prefix/N", bd.N)
     if !isempty(bd.types)
-        write_chunk(gsd, "$prefix/types", bd.types)
+        write_chunk(gsd, "$prefix/types", _encode_type_names(bd.types))
     end
     _write_vec(gsd, "$prefix/typeid", bd.typeid)
     _write_mat(gsd, "$prefix/group", bd.group)

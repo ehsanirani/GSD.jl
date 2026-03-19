@@ -12,6 +12,21 @@ function _decode_type_names(raw::Matrix{UInt8})
     return result
 end
 
+"""Encode a Vector{String} into a UInt8 matrix (M×N), null-padded, matching HOOMD convention."""
+function _encode_type_names(names::Vector{String})
+    isempty(names) && return zeros(UInt8, 1, 0)
+    M = maximum(ncodeunits, names) + 1  # +1 for null terminator
+    N = length(names)
+    mat = zeros(UInt8, M, N)
+    for (j, s) in enumerate(names)
+        bytes = codeunits(s)
+        for i in 1:length(bytes)
+            mat[i, j] = bytes[i]
+        end
+    end
+    return mat
+end
+
 """Decode CHARACTER type (Vector{String}) or UInt8 matrix into Vector{String}."""
 function _decode_types(data)
     if data isa Vector{String}
