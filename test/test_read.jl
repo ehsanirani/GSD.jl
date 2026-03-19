@@ -129,3 +129,134 @@ end
         end
     end
 end
+
+@testset "GSDFile" begin
+    @testset "Basic properties" begin
+        f = GSDFile(EXAMPLE_GSD)
+        @test isopen(f)
+        @test nframes(f) == 101
+        @test length(f) == 101
+        @test schema(f) == "hoomd"
+        @test application(f) == "hoomd-rs"
+        @test schema_version(f) == (1, 4)
+        @test gsd_version(f) == (2, 1)
+        close(f)
+        @test !isopen(f)
+    end
+
+    @testset "do-block pattern" begin
+        result = open(GSDFile, EXAMPLE_GSD) do f
+            nframes(f)
+        end
+        @test result == 101
+    end
+
+    @testset "read_chunk" begin
+        open(GSDFile, EXAMPLE_GSD) do f
+            # Read step (scalar UInt64)
+            step0 = read_chunk(f, 0, "configuration/step")
+            @test step0 isa UInt64
+            @test step0 == 0
+
+            step1 = read_chunk(f, 1, "configuration/step")
+            @test step1 == 100
+
+            step100 = read_chunk(f, 100, "configuration/step")
+            @test step100 == 10000
+
+            # Read box (6 Float32 values, N=6 M=1 → Vector)
+            box = read_chunk(f, 0, "configuration/box")
+            @test box isa Vector{Float32}
+            @test length(box) == 6
+            @test box[1] > 0  # Lx > 0
+
+            # Read particle count (scalar UInt32)
+            N = read_chunk(f, 0, "particles/N")
+            @test N isa UInt32
+            @test N == 116
+
+            # Read positions (N×3 Float32 matrix)
+            pos = read_chunk(f, 0, "particles/position")
+            @test pos isa Matrix{Float32}
+            @test size(pos) == (3, 116)
+
+            # Read types (stored as UInt8 matrix at file layer; HOOMD layer converts to strings)
+            types = read_chunk(f, 0, "particles/types")
+            @test types isa Matrix{UInt8} || types isa Vector{String}  # depends on type_id
+
+            # Read typeid (Vector{UInt32})
+            typeid = read_chunk(f, 0, "particles/typeid")
+            @test typeid isa Vector{UInt32}
+            @test length(typeid) == 116
+
+            # Read diameter (Vector{Float32})
+            diameter = read_chunk(f, 0, "particles/diameter")
+            @test diameter isa Vector{Float32}
+            @test length(diameter) == 116
+
+            # Read bond group (M×N Int32 matrix, M=2)
+            bonds_N = read_chunk(f, 0, "bonds/N")
+            @test bonds_N isa UInt32
+            bond_group = read_chunk(f, 0, "bonds/group")
+            @test bond_group isa Matrix{UInt32}
+            @test size(bond_group, 1) == 2  # M=2 for bonds
+
+            # Read bond types (same as particle types — raw at file layer)
+            bond_types = read_chunk(f, 0, "bonds/types")
+            @test bond_types isa Matrix{UInt8} || bond_types isa Vector{String}
+
+            # Read log data
+            mol_id = read_chunk(f, 0, "log/particles/molecule_id")
+            @test length(mol_id) == 116
+
+            # Read from later frames
+            pos50 = read_chunk(f, 50, "particles/position")
+            @test size(pos50) == (3, 116)
+            # Positions should generally differ between frames
+            @test pos50 != pos
+        end
+    end
+
+    @testset "chunk_exists" begin
+        open(GSDFile, EXAMPLE_GSD) do f
+            @test chunk_exists(f, 0, "configuration/step")
+            @test chunk_exists(f, 0, "particles/position")
+            @test chunk_exists(f, 50, "particles/position")
+            @test !chunk_exists(f, 0, "nonexistent/chunk")
+            # particles/diameter only in frame 0 (static data)
+            @test chunk_exists(f, 0, "particles/diameter")
+            @test !chunk_exists(f, 1, "particles/diameter")
+        end
+    end
+
+    @testset "find_chunk_names" begin
+        open(GSDFile, EXAMPLE_GSD) do f
+            all_names = find_chunk_names(f)
+            @test length(all_names) == 15
+
+            config_names = find_chunk_names(f, "configuration/")
+            @test length(config_names) == 2
+            @test "configuration/step" in config_names
+            @test "configuration/box" in config_names
+
+            particle_names = find_chunk_names(f, "particles/")
+            @test "particles/N" in particle_names
+            @test "particles/position" in particle_names
+
+            log_names = find_chunk_names(f, "log/")
+            @test length(log_names) == 4
+
+            empty_names = find_chunk_names(f, "nonexistent/")
+            @test isempty(empty_names)
+        end
+    end
+
+    @testset "Error handling" begin
+        @test_throws ArgumentError GSDFile(EXAMPLE_GSD, "z")
+
+        f = GSDFile(EXAMPLE_GSD)
+        close(f)
+        @test_throws ArgumentError read_chunk(f, 0, "configuration/step")
+        @test_throws ArgumentError chunk_exists(f, 0, "configuration/step")
+    end
+end
