@@ -1,5 +1,8 @@
 using Test
 using GSD
 
+const EXAMPLE_GSD = joinpath(@__DIR__, "data", "example.gsd")
+
 @testset "GSD.jl" begin
+    include("test_read.jl")
 end
