@@ -191,6 +191,29 @@
         end
     end
 
+    @testset "Frame larger than the write buffer" begin
+        path = tempname() * ".gsd"
+        try
+            big = rand(Float32, 3, 100_000)  # > 1 MiB per chunk
+            open(GSDFile, path, "w") do f
+                foreach(name -> write_chunk(f, name, Int32(0)), ("a", "b", "c"))
+                end_frame!(f)
+                # Not in the order of frame 0
+                foreach(name -> write_chunk(f, name, big), ("c", "b", "a"))
+                end_frame!(f)
+            end
+
+            open(GSDFile, path, "r") do f
+                @test nframes(f) == 2
+                for name in ("a", "b", "c")
+                    @test chunk_exists(f, 1, name) && read_chunk(f, 1, name) == big
+                end
+            end
+        finally
+            rm(path, force=true)
+        end
+    end
+
     @testset "Truncate" begin
         path = tempname() * ".gsd"
         try

@@ -122,24 +122,24 @@ function _write_chunk_bytes(f::GSDFile, id::UInt16, buf::AbstractVector{UInt8},
 
     # Append data to buffer
     append!(wb.data, buf)
-
-    # If buffer exceeds max size, flush
-    if length(wb.data) > f.max_write_buffer_size
-        flush(f)
-    end
     nothing
 end
 
 """
     end_frame!(f::GSDFile)
 
-End the current frame and start a new one. Does NOT flush data to disk.
+End the current frame and start a new one. Data reaches the disk when more than
+`f.max_write_buffer_size` bytes are buffered, on `flush(f)` or on `close(f)`.
 """
 function end_frame!(f::GSDFile)
     f.is_open || throw(ArgumentError("file is closed"))
     f.mode in ("w", "x", "a", "r+") || throw(ArgumentError("file not opened for writing"))
     f._write_buffer.current_frame += 1
     f._write_buffer.n_written_frames += 1
+
+    # Only flush between frames: `find_chunk` needs the index sorted by (frame, id),
+    # and entries are sorted per flush.
+    length(f._write_buffer.data) > f.max_write_buffer_size && flush(f)
     nothing
 end
 
