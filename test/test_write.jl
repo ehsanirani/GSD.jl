@@ -191,6 +191,74 @@
         end
     end
 
+    @testset "Flush within a frame" begin
+        path = tempname() * ".gsd"
+        try
+            open(GSDFile, path, "w") do f
+                foreach(name -> write_chunk(f, name, Int32(0)), ("a", "b", "c"))
+                end_frame!(f)
+                write_chunk(f, "c", Int32(3))
+                flush(f)
+                @test nframes(f) == 1  # the second frame is not complete
+                write_chunk(f, "a", Int32(1))
+                write_chunk(f, "b", Int32(2))
+                end_frame!(f)
+                # Stored although end_frame! is missing
+                write_chunk(f, "b", Int32(5))
+                flush(f)
+                write_chunk(f, "a", Int32(4))
+            end
+
+            open(GSDFile, path, "r") do f
+                @test nframes(f) == 3
+                @test [read_chunk(f, 1, name) for name in ("a", "b", "c")] == [1, 2, 3]
+                @test [read_chunk(f, 2, name) for name in ("a", "b")] == [4, 5]
+            end
+        finally
+            rm(path, force=true)
+        end
+    end
+
+    @testset "Non-ASCII and empty string lists" begin
+        path = tempname() * ".gsd"
+        try
+            open(GSDFile, path, "w") do f
+                write_chunk(f, "units", ["µm", "kT"])
+                write_chunk(f, "none", String[])
+                end_frame!(f)
+            end
+            open(GSDFile, path, "r") do f
+                @test read_chunk(f, 0, "units") == ["µm", "kT"]
+                @test read_chunk(f, 0, "none") == String[]
+            end
+        finally
+            rm(path, force=true)
+        end
+    end
+
+    @testset "Frame larger than the write buffer" begin
+        path = tempname() * ".gsd"
+        try
+            big = rand(Float32, 3, 100_000)  # > 1 MiB per chunk
+            open(GSDFile, path, "w") do f
+                foreach(name -> write_chunk(f, name, Int32(0)), ("a", "b", "c"))
+                end_frame!(f)
+                # Not in the order of frame 0
+                foreach(name -> write_chunk(f, name, big), ("c", "b", "a"))
+                end_frame!(f)
+            end
+
+            open(GSDFile, path, "r") do f
+                @test nframes(f) == 2
+                for name in ("a", "b", "c")
+                    @test chunk_exists(f, 1, name) && read_chunk(f, 1, name) == big
+                end
+            end
+        finally
+            rm(path, force=true)
+        end
+    end
+
     @testset "Truncate" begin
         path = tempname() * ".gsd"
         try

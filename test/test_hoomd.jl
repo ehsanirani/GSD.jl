@@ -167,6 +167,35 @@
         end
     end
 
+    @testset "Schema 2.x with double precision" begin
+        mktempdir() do dir
+            path = joinpath(dir, "double.gsd")
+            position = rand(3, 2)
+            write_double(version) = open(GSDFile, path, "w"; schema="hoomd", schema_version=version) do f
+                write_chunk(f, "configuration/box", [10.1, 10.1, 10.1, 0, 0, 0])
+                write_chunk(f, "particles/N", UInt32(2))
+                write_chunk(f, "particles/position", position)
+                write_chunk(f, "particles/mass", [2.1, 3.1])
+                write_chunk(f, "constraints/N", UInt32(1))
+                write_chunk(f, "constraints/value", [1.1])
+                end_frame!(f)
+            end
+
+            write_double((2, 0))
+            open(HOOMDTrajectory, path) do traj
+                @test validate(traj[1])
+                @test traj[1].configuration.box == Float32[10.1, 10.1, 10.1, 0, 0, 0]
+                @test traj[1].particles.position == Float32.(position)
+                @test traj[1].particles.mass == Float32[2.1, 3.1]
+                @test traj[1].constraints.value == Float32[1.1]
+                @test read_chunk(traj.gsd, 0, "particles/position") == position
+            end
+
+            write_double((3, 0))
+            @test_throws GSDVersionError HOOMDTrajectory(path)
+        end
+    end
+
     @testset "HOOMD write round-trip" begin
         path = tempname() * ".gsd"
         try
@@ -218,6 +247,292 @@
             end
         finally
             rm(path, force=true)
+        end
+    end
+
+    # Compare every field of every section, given two frames or snapshots
+    same_data(a, b) = all(f -> isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
+    same_frame(a, b) = all(GSD._SECTIONS) do s
+        same_data(getproperty(a, s), getproperty(b, s))
+    end && a.log == b.log && a.state == b.state
+
+    # Bead-spring chain with every per-particle field away from its default
+    function chain_snapshot(N)
+        snap = HOOMDSnapshot(particles=ParticleData(; N), bonds=BondData(N=N - 1))
+        snap.configuration.step = 10
+        snap.configuration.box = [20, 21, 22, 0.1, 0.2, 0.3]
+        p = snap.particles
+        p.types = ["A", "Bee"]
+        p.typeid = [i % 2 for i in 1:N]
+        p.position = randn(3, N)
+        p.orientation = randn(4, N)
+        p.velocity = randn(3, N)
+        p.acceleration = randn(3, N)
+        p.mass = rand(N) .+ 2
+        p.charge = rand(N) .+ 2
+        p.diameter = rand(N) .+ 2
+        p.body = collect(1:N)
+        p.moment_inertia = randn(3, N)
+        p.angmom = randn(4, N)
+        p.image = rand(-3:-1, 3, N)
+        p.type_shapes = ["{}", "{\"type\": \"Sphere\"}"]
+        snap.bonds.types = ["backbone"]
+        snap.bonds.group = [(0:N-2)'; (1:N-1)']
+        return snap
+    end
+
+    write_frames(path, frames; mode="w") =
+        open(traj -> extend!(traj, frames), HOOMDTrajectory, path, mode)
+
+    @testset "Snapshot round trip" begin
+        mktempdir() do dir
+            path = joinpath(dir, "full.gsd")
+            snap = chain_snapshot(6)
+            # Sections with a single item are the edge case of read_chunk
+            for (section, M) in ((:angles, 3), (:dihedrals, 4), (:impropers, 4), (:pairs, 2))
+                data = BondData(; N=1, M)
+                data.types = [string(section)]
+                data.group = reshape(0:M-1, M, 1)
+                setproperty!(snap, section, data)
+            end
+            snap.constraints = ConstraintData(N=1)
+            snap.constraints.value = [1.5]
+            snap.constraints.group = [0; 2;;]
+            snap.log["energy"] = 1.25
+            snap.log["particles/force"] = rand(3, 6)
+            snap.state["hpmc/a"] = Float32[1, 2]
+            write_frames(path, [snap])
+
+            open(HOOMDTrajectory, path) do traj
+                @test length(traj) == 1
+                @test same_frame(traj[1], snap)
+                @test validate(traj[1])
+            end
+
+            # Readers other than this package require type names stored as UInt8
+            open(GSDFile, path) do f
+                for name in ("particles/types", "particles/type_shapes", "bonds/types", "pairs/types")
+                    @test read_chunk(f, 0, name) isa Matrix{UInt8}
+                end
+            end
+
+            # One particle, and no particles at all
+            for N in (1, 0)
+                snap = HOOMDSnapshot(particles=ParticleData(; N))
+                write_frames(path, [snap])
+                open(traj -> (@test same_frame(traj[1], snap)), HOOMDTrajectory, path)
+            end
+        end
+    end
+
+    @testset "Snapshot defaults are not stored" begin
+        mktempdir() do dir
+            path = joinpath(dir, "defaults.gsd")
+            snap = HOOMDSnapshot(particles=ParticleData(N=3))
+            write_frames(path, [snap, snap])
+            open(GSDFile, path) do f
+                stored(k) = filter(name -> chunk_exists(f, k, name), find_chunk_names(f))
+                @test stored(0) == ["configuration/step", "configuration/dimensions",
+                                    "configuration/box", "particles/N", "particles/types",
+                                    "particles/typeid", "particles/position"]
+                @test stored(1) == ["configuration/step"]
+            end
+        end
+    end
+
+    @testset "Per-frame changes" begin
+        mktempdir() do dir
+            path = joinpath(dir, "changes.gsd")
+            N = 5
+            frames = HOOMDSnapshot[]
+            push_copy!(snap) = push!(frames, deepcopy(snap))
+
+            snap = chain_snapshot(N)
+            snap.angles = BondData(M=3)
+            snap.angles.types = ["unused"]  # types without any angle
+            push_copy!(snap)
+            # What a simulation loop updates
+            snap.configuration.step = 20
+            snap.particles.position = randn(3, N)
+            snap.particles.image = rand(1:3, 3, N)
+            snap.particles.velocity = randn(3, N)
+            push_copy!(snap)
+            # Every field back to its default although frame 0 has other values
+            snap.configuration = ConfigurationData()
+            push_copy!(snap)
+            snap.particles = ParticleData(; N)
+            push_copy!(snap)
+            # The number of particles and bonds changes
+            snap.particles = chain_snapshot(N + 2).particles
+            snap.bonds = chain_snapshot(N + 2).bonds
+            push_copy!(snap)
+            snap.particles = ParticleData(N=N + 1)
+            snap.bonds.N = 1
+            snap.bonds.typeid = [0]
+            snap.bonds.group = [0; 1;;]
+            push_copy!(snap)
+            # No bonds, then no particles either
+            snap.bonds = BondData()
+            push_copy!(snap)
+            snap.particles = ParticleData()
+            push_copy!(snap)
+            # A section that frame 0 does not have
+            snap.particles = ParticleData(; N)
+            snap.pairs = BondData(N=2)
+            snap.pairs.types = ["p"]
+            push_copy!(snap)
+            push_copy!(frames[1])
+
+            write_frames(path, frames)
+            open(HOOMDTrajectory, path) do traj
+                @test length(traj) == length(frames)
+                for (k, expected) in enumerate(frames)
+                    @test same_frame(traj[k], expected)
+                    @test validate(traj[k])
+                end
+
+                f = traj.gsd
+                @test chunk_exists(f, 1, "particles/image")
+                @test !chunk_exists(f, 1, "bonds/group")
+                @test !chunk_exists(f, 1, "particles/typeid")
+                # Back to the state of frame 0: nothing but the step is stored
+                last = length(frames) - 1
+                @test filter(name -> chunk_exists(f, last, name), find_chunk_names(f)) ==
+                      ["configuration/step"]
+            end
+
+            # Copying a trajectory frame by frame keeps per-frame data as well
+            copied = joinpath(dir, "copy.gsd")
+            open(src -> write_frames(copied, src), HOOMDTrajectory, path)
+            open(HOOMDTrajectory, copied) do traj
+                @test all(same_frame(traj[k], frames[k]) for k in eachindex(frames))
+            end
+
+            # Continue an existing file, in both writable modes
+            for mode in ("a", "r+")
+                write_frames(path, frames[1:2])
+                write_frames(path, frames[3:end]; mode)
+                open(HOOMDTrajectory, path) do traj
+                    @test length(traj) == length(frames)
+                    @test all(same_frame(traj[k], frames[k]) for k in eachindex(frames))
+                end
+            end
+
+            # Chunks added to a frame through the file layer, with frame 0 still buffered
+            for n in (1, 3)
+                open(HOOMDTrajectory, path, "w") do traj
+                    f = traj.gsd
+                    write_chunk(f, "configuration/step", UInt64(0))
+                    write_chunk(f, "particles/N", UInt32(2))
+                    write_chunk(f, "particles/position", zeros(Float32, 3, 2))
+                    end_frame!(f)
+                    foreach(i -> write_chunk(f, "log/e$i", Float64(i)), 1:n)
+                    snap = HOOMDSnapshot(particles=ParticleData(N=2))
+                    snap.configuration.step = 7
+                    snap.particles.position = fill(8, 3, 2)
+                    append!(traj, snap)
+                end
+                open(HOOMDTrajectory, path) do traj
+                    @test length(traj) == 2
+                    @test traj[2].configuration.step == 7
+                    @test traj[2].particles.position == fill(8, 3, 2)
+                    @test traj[2].log == Dict("e$i" => i for i in 1:n)
+                end
+            end
+
+            # truncate! followed by a new frame 0 through the file layer
+            open(HOOMDTrajectory, path, "w") do traj
+                snap = HOOMDSnapshot(particles=ParticleData(N=2))
+                snap.particles.position = fill(8, 3, 2)
+                append!(traj, snap)
+                append!(traj, snap)
+                truncate!(traj.gsd)
+                write_chunk(traj.gsd, "particles/N", UInt32(2))
+                write_chunk(traj.gsd, "particles/position", zeros(Float32, 3, 2))
+                end_frame!(traj.gsd)
+                append!(traj, snap)
+            end
+            open(HOOMDTrajectory, path) do traj
+                @test length(traj) == 2
+                @test traj[2].particles.position == fill(8, 3, 2)
+            end
+
+            # Frame 0 written through the file layer and still buffered
+            open(HOOMDTrajectory, path, "w") do traj
+                write_chunk(traj.gsd, "particles/N", UInt32(1))
+                write_chunk(traj.gsd, "particles/charge", Float32[3])
+                end_frame!(traj.gsd)
+                append!(traj, HOOMDSnapshot(particles=ParticleData(N=1)))
+            end
+            open(HOOMDTrajectory, path) do traj
+                @test traj[1].particles.charge == [3]
+                @test traj[2].particles.charge == [0]
+            end
+        end
+    end
+
+    @testset "Snapshot validation" begin
+        mktempdir() do dir
+            path = joinpath(dir, "invalid.gsd")
+            invalid(change!) = (snap = chain_snapshot(4); change!(snap); snap)
+            open(HOOMDTrajectory, path, "w") do traj
+                for snap in (
+                    invalid(s -> s.particles.position = zeros(4, 3)),       # N×3
+                    invalid(s -> s.particles.image = zeros(3, 5)),
+                    invalid(s -> s.particles.typeid = [1, 2, 1, 2]),        # 1-based
+                    invalid(s -> s.bonds.group = [1 2 3; 2 3 4]),           # 1-based
+                    invalid(s -> s.bonds.typeid = [0]),
+                    invalid(s -> s.angles = BondData(N=1, M=2)),
+                    invalid(s -> s.constraints.value = [1]),
+                    invalid(s -> s.configuration.box = [1, 1, 1]),
+                    invalid(s -> s.log["flag"] = true),
+                    invalid(s -> s.state["name"] = "a"),
+                    invalid(s -> s.log["tensor"] = zeros(2, 2, 2)),
+                )
+                    @test_throws ErrorException append!(traj, snap)
+                end
+                @test isempty(find_chunk_names(traj.gsd))  # nothing was written so far
+                @test append!(traj, chain_snapshot(4)) === traj
+                @test length(traj) == 1
+            end
+            open(HOOMDTrajectory, path) do traj
+                @test_throws ArgumentError append!(traj, chain_snapshot(4))
+            end
+        end
+    end
+
+    @testset "Files with omitted defaults" begin
+        # gsd-python leaves out default values and stores type names as Int8
+        mktempdir() do dir
+            path = joinpath(dir, "sparse.gsd")
+            open(HOOMDTrajectory, path, "w") do traj
+                f = traj.gsd
+                write_chunk(f, "particles/N", UInt32(2))
+                write_chunk(f, "particles/types",
+                            reinterpret(Int8, GSD._encode_type_names(["A", "Bee"])))
+                write_chunk(f, "particles/mass", Float32[2, 3])
+                write_chunk(f, "bonds/N", UInt32(1))
+                write_chunk(f, "bonds/group", UInt32[0; 1;;])
+                write_chunk(f, "constraints/N", UInt32(1))
+                write_chunk(f, "constraints/value", Float32[1.5])
+                end_frame!(f)
+                write_chunk(f, "particles/N", UInt32(1))
+                write_chunk(f, "particles/charge", Float32[4])
+                write_chunk(f, "bonds/N", UInt32(0))
+                end_frame!(f)
+            end
+
+            open(HOOMDTrajectory, path) do traj
+                @test traj[1].particles.types == ["A", "Bee"]
+                @test traj[1].bonds.typeid == [0]
+                @test traj[1].constraints.value == [1.5]
+                # Frame 0 has another particle count: its arrays are not inherited
+                p = traj[2].particles
+                @test p.types == ["A", "Bee"]
+                @test p.mass == [1]
+                @test p.charge == [4]
+                @test size(traj[2].bonds.group) == (2, 0)
+            end
         end
     end
 end

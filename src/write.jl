@@ -74,7 +74,7 @@ function write_chunk(f::GSDFile, name::AbstractString, data)
     # Serialize data
     if data isa Vector{String}
         # CHARACTER type: each string padded to max length
-        M = maximum(length.(data)) + 1  # +1 for null terminator
+        M = maximum(ncodeunits, data; init=0) + 1  # +1 for null terminator
         N = length(data)
         buf = zeros(UInt8, N * M)
         for (i, s) in enumerate(data)
@@ -194,6 +194,9 @@ Flush buffered data and index entries to disk. Follows the sequence:
 4. Expand index if needed (relocate to EOF)
 5. Sort and write index entries
 6. fsync
+
+Chunks of a frame can be read once the frame is complete: index entries of the current
+frame stay in the buffer until `end_frame!(f)` and a later `flush(f)` or `close(f)`.
 """
 function Base.flush(f::GSDFile)
     f.is_open || throw(ArgumentError("file is closed"))
@@ -216,14 +219,17 @@ function Base.flush(f::GSDFile)
     # 3. fsync after data + namelist
     _fsync(f.io)
 
-    # 4. Write index entries
-    if !isempty(wb.entries)
+    # 4. Write index entries of completed frames. `find_chunk` needs the index sorted by
+    # (frame, id), so the entries of a frame must not be split over two flushes.
+    entries = filter(e -> e.frame < wb.current_frame, wb.entries)
+    filter!(e -> e.frame >= wb.current_frame, wb.entries)
+    if !isempty(entries)
         # Sort buffered entries
-        _heapsort_index!(wb.entries)
+        _heapsort_index!(entries)
 
         # Expand index if needed
         n_existing = length(f.index)
-        n_new = length(wb.entries)
+        n_new = length(entries)
         n_total = n_existing + n_new
         if n_total > f.header.index_allocated_entries
             _expand_index!(f, n_total)
@@ -232,7 +238,7 @@ function Base.flush(f::GSDFile)
         # Write new entries after existing ones
         entry_offset = f.header.index_location + n_existing * 32
         seek(f.io, entry_offset)
-        for e in wb.entries
+        for e in entries
             write(f.io, e.frame)
             write(f.io, e.N)
             write(f.io, e.location)
@@ -257,8 +263,7 @@ function Base.flush(f::GSDFile)
         end
 
         # Update in-memory index
-        append!(f.index, wb.entries)
-        empty!(wb.entries)
+        append!(f.index, entries)
 
         # 6. fsync
         _fsync(f.io)

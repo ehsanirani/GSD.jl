@@ -3,12 +3,20 @@
 mutable struct HOOMDTrajectory
     gsd::GSDFile
     _schema_version::Tuple{Int,Int}
+    # Frame 0, cached when appending, and the write buffer it belongs to
+    _first::Union{Nothing,Tuple{WriteBuffer,HOOMDSnapshot}}
 end
+
+HOOMDTrajectory(gsd::GSDFile, sv::Tuple{Int,Int}) = HOOMDTrajectory(gsd, sv, nothing)
 
 """
     HOOMDTrajectory(path, [mode="r"]; kwargs...)
 
-Open a HOOMD GSD trajectory file.
+Open a HOOMD GSD trajectory file (schema version 1.x or 2.x).
+
+Schema 2.x files may store double precision. Frames hold `Float32` data, so such values
+are rounded, also when a frame is copied with `append!`. Use `read_chunk(traj.gsd, ...)`
+for the stored values.
 """
 function HOOMDTrajectory(path::AbstractString, mode::AbstractString="r"; kwargs...)
     if mode in ("w", "x")
@@ -26,7 +34,7 @@ function HOOMDTrajectory(path::AbstractString, mode::AbstractString="r"; kwargs.
         throw(InvalidGSDFile("not a HOOMD GSD file (schema: \"$(schema(gsd))\")"))
     end
     sv = schema_version(gsd)
-    if sv[1] < 1 || sv[1] >= 2
+    if sv[1] < 1 || sv[1] >= 3
         close(gsd)
         throw(GSDVersionError("unsupported HOOMD schema version: $(sv[1]).$(sv[2])"))
     end
@@ -152,36 +160,29 @@ function _get_particle_count(frame::HOOMDFrame)
     return UInt32(N_data)
 end
 
+# Per-item arrays are inherited from frame 0 only if it holds the same number of items.
+# Otherwise `data` keeps its defaults.
+function _read_items!(data, frame::HOOMDFrame, prefix::String, fields)
+    N0 = something(_read_chunk_direct(HOOMDFrame(frame.traj, 0), "$prefix/N"), 0)
+    read = N0 == data.N ? _read_chunk_or_fallback : _read_chunk_direct
+    for field in fields
+        chunk = read(frame, "$prefix/$field")
+        chunk === nothing && continue
+        # read_chunk returns a scalar for a single value
+        setproperty!(data, field, chunk isa Number ? [chunk] : chunk)
+    end
+    return data
+end
+
 function _get_particles(frame::HOOMDFrame)
-    N = _get_particle_count(frame)
-    pd = ParticleData(N=N)
+    pd = ParticleData(N=_get_particle_count(frame))
 
     types_raw = _read_chunk_or_fallback(frame, "particles/types")
     types_raw !== nothing && (pd.types = _decode_types(types_raw))
 
-    for (field, name, default_fn) in [
-        (:typeid,          "particles/typeid",          n -> zeros(UInt32, n)),
-        (:mass,            "particles/mass",            n -> ones(Float32, n)),
-        (:charge,          "particles/charge",          n -> zeros(Float32, n)),
-        (:diameter,        "particles/diameter",        n -> ones(Float32, n)),
-        (:body,            "particles/body",            n -> fill(Int32(-1), n)),
-    ]
-        data = _read_chunk_or_fallback(frame, name)
-        data !== nothing && setfield!(pd, field, data)
-    end
-
-    for (field, name, dims) in [
-        (:position,        "particles/position",        3),
-        (:velocity,        "particles/velocity",        3),
-        (:acceleration,    "particles/acceleration",    3),
-        (:moment_inertia,  "particles/moment_inertia",  3),
-        (:image,           "particles/image",           3),
-        (:orientation,     "particles/orientation",     4),
-        (:angmom,          "particles/angmom",          4),
-    ]
-        data = _read_chunk_or_fallback(frame, name)
-        data !== nothing && setfield!(pd, field, data)
-    end
+    _read_items!(pd, frame, "particles",
+                 (:typeid, :position, :orientation, :velocity, :acceleration, :mass, :charge,
+                  :diameter, :body, :moment_inertia, :angmom, :image))
 
     type_shapes_raw = _read_chunk_or_fallback(frame, "particles/type_shapes")
     if type_shapes_raw !== nothing
@@ -192,38 +193,18 @@ function _get_particles(frame::HOOMDFrame)
 end
 
 function _get_bond_section(frame::HOOMDFrame, prefix::String, M::Int)
-    bd = BondData(N=0, M=M)
-    N_data = _read_chunk_or_fallback(frame, "$prefix/N")
-    N_data === nothing && return bd
-
-    bd.N = UInt32(N_data)
+    N = something(_read_chunk_or_fallback(frame, "$prefix/N"), 0)
+    bd = BondData(; N, M)
 
     types_raw = _read_chunk_or_fallback(frame, "$prefix/types")
     types_raw !== nothing && (bd.types = _decode_types(types_raw))
 
-    typeid = _read_chunk_or_fallback(frame, "$prefix/typeid")
-    typeid !== nothing && (bd.typeid = typeid)
-
-    group = _read_chunk_or_fallback(frame, "$prefix/group")
-    group !== nothing && (bd.group = group)
-
-    return bd
+    return _read_items!(bd, frame, prefix, (:typeid, :group))
 end
 
 function _get_constraints(frame::HOOMDFrame)
-    cd = ConstraintData(N=0)
-    N_data = _read_chunk_or_fallback(frame, "constraints/N")
-    N_data === nothing && return cd
-
-    cd.N = UInt32(N_data)
-
-    val = _read_chunk_or_fallback(frame, "constraints/value")
-    val !== nothing && (cd.value = val)
-
-    grp = _read_chunk_or_fallback(frame, "constraints/group")
-    grp !== nothing && (cd.group = grp)
-
-    return cd
+    N = something(_read_chunk_or_fallback(frame, "constraints/N"), 0)
+    return _read_items!(ConstraintData(; N), frame, "constraints", (:value, :group))
 end
 
 function _get_log(frame::HOOMDFrame)
@@ -275,31 +256,37 @@ end
 
 # --- validate ---
 
-function validate(frame::HOOMDFrame)
-    p = frame.particles
-    N = Int(p.N)
+function validate(frame::Union{HOOMDFrame,HOOMDSnapshot})
+    n_particles = _item_count(frame.particles)
 
-    length(p.typeid) == N || error("typeid length $(length(p.typeid)) != N=$N")
-    size(p.position) == (3, N) || error("position size $(size(p.position)) != (3, $N)")
-    size(p.orientation) == (4, N) || error("orientation size $(size(p.orientation)) != (4, $N)")
-    size(p.velocity) == (3, N) || error("velocity size $(size(p.velocity)) != (3, $N)")
-    length(p.mass) == N || error("mass length $(length(p.mass)) != N=$N")
-    length(p.charge) == N || error("charge length $(length(p.charge)) != N=$N")
-    length(p.diameter) == N || error("diameter length $(length(p.diameter)) != N=$N")
-    length(p.body) == N || error("body length $(length(p.body)) != N=$N")
+    for section in _SECTIONS
+        data = getproperty(frame, section)
+        N = _item_count(data)
+        default = _default_section(section, N)
 
-    for (section, name) in [(frame.bonds, "bonds"), (frame.angles, "angles"),
-                             (frame.dihedrals, "dihedrals"), (frame.impropers, "impropers"),
-                             (frame.pairs, "pairs")]
-        sN = Int(section.N)
-        if sN > 0
-            length(section.typeid) == sN || error("$name typeid length != N")
-            size(section.group, 2) == sN || error("$name group columns != N")
+        for field in fieldnames(typeof(data))
+            value = getfield(data, field)
+            value isa Union{Number,Vector{String}} && continue
+            expected = size(getfield(default, field))
+            size(value) == expected ||
+                error("$section/$field has size $(size(value)), expected $expected for N=$N")
+        end
+
+        if hasfield(typeof(data), :typeid) && !isempty(data.types)
+            all(<(length(data.types)), data.typeid) ||
+                error("$section/typeid must be 0-based and less than length(types)=$(length(data.types))")
+        end
+        if hasfield(typeof(data), :group)
+            all(<(n_particles), data.group) ||
+                error("$section/group must hold 0-based particle indices less than N=$n_particles")
         end
     end
 
-    cfg = frame.configuration
-    length(cfg.box) == 6 || error("box must have 6 elements")
+    for (section, entries) in (("log", frame.log), ("state", frame.state)), (key, val) in entries
+        val isa Vector{String} && continue
+        val isa Union{Number,AbstractVector,AbstractMatrix} && haskey(_JULIA_TO_GSD, eltype(val)) ||
+            error("$section entry \"$key\" has a type that GSD cannot store: $(typeof(val))")
+    end
 
     return true
 end
@@ -379,153 +366,75 @@ end
 # --- HOOMD write ---
 
 """
-    append!(traj::HOOMDTrajectory, frame_data::HOOMDFrame)
+    append!(traj::HOOMDTrajectory, frame)
 
-Append a frame to the trajectory. Only writes chunks that differ from frame 0
-(delta compression). Frame 0 is always written in full.
+Append a `HOOMDSnapshot` (data in memory) or a `HOOMDFrame` (a frame of another
+trajectory) to the trajectory.
+
+Only data that a reader cannot recover is stored: a chunk is written when it differs from
+frame 0, or from the HOOMD default if frame 0 does not have it. Frame 0 always stores the
+configuration, the particle count, types, type ids and positions. The step, `log` and
+`state` are written in every frame.
+
+A snapshot is checked with `validate` first.
 """
-function Base.append!(traj::HOOMDTrajectory, frame_data)
+function Base.append!(traj::HOOMDTrajectory, frame::Union{HOOMDFrame,HOOMDSnapshot})
     gsd = traj.gsd
-    is_frame_zero = (nframes(gsd) == 0)
+    gsd._write_buffer === nothing && throw(ArgumentError("file not opened for writing"))
+    frame isa HOOMDSnapshot && validate(frame)
 
-    if frame_data isa HOOMDFrame
-        _write_hoomd_frame_from_frame(traj, frame_data, is_frame_zero)
-    else
-        error("unsupported frame type: $(typeof(frame_data))")
+    first = _first_frame(traj)
+    for section in _SECTIONS
+        _write_section(gsd, section, getproperty(frame, section),
+                       first === nothing ? nothing : getproperty(first, section))
     end
-end
-
-function _write_hoomd_frame_from_frame(traj::HOOMDTrajectory, src::HOOMDFrame, is_frame_zero::Bool)
-    gsd = traj.gsd
-
-    # Read source data
-    cfg = src.configuration
-    particles = src.particles
-    bonds = src.bonds
-    angles = src.angles
-    dihedrals = src.dihedrals
-    impropers = src.impropers
-    constraints = src.constraints
-    pairs = src.pairs
-    log_data = src.log
-    state_data = src.state
-
-    _write_hoomd_data(traj, cfg, particles, bonds, angles, dihedrals, impropers,
-                      constraints, pairs, log_data, state_data, is_frame_zero)
-end
-
-function _write_hoomd_data(traj, cfg, particles, bonds, angles, dihedrals, impropers,
-                           constraints, pairs, log_data, state_data, is_frame_zero)
-    gsd = traj.gsd
-
-    # Configuration
-    write_chunk(gsd, "configuration/step", cfg.step)
-    if is_frame_zero
-        write_chunk(gsd, "configuration/dimensions", cfg.dimensions)
-        write_chunk(gsd, "configuration/box", cfg.box)
-    else
-        _write_if_different_vec(gsd, "configuration/box", cfg.box, Float32[1,1,1,0,0,0])
-    end
-
-    # Particles
-    N = particles.N
-    if is_frame_zero
-        write_chunk(gsd, "particles/N", N)
-        write_chunk(gsd, "particles/types", _encode_type_names(particles.types))
-        _write_vec(gsd, "particles/typeid", particles.typeid)
-        _write_mat(gsd, "particles/position", particles.position)
-        _write_mat_if_different(gsd, "particles/orientation", particles.orientation, _default_orientation(N))
-        _write_mat_if_different(gsd, "particles/velocity", particles.velocity, zeros(Float32, 3, N))
-        _write_mat_if_different(gsd, "particles/acceleration", particles.acceleration, zeros(Float32, 3, N))
-        _write_vec_if_different(gsd, "particles/mass", particles.mass, ones(Float32, N))
-        _write_vec_if_different(gsd, "particles/charge", particles.charge, zeros(Float32, N))
-        _write_vec_if_different(gsd, "particles/diameter", particles.diameter, ones(Float32, N))
-        _write_vec_if_different(gsd, "particles/body", particles.body, fill(Int32(-1), N))
-        _write_mat_if_different(gsd, "particles/moment_inertia", particles.moment_inertia, zeros(Float32, 3, N))
-        _write_mat_if_different(gsd, "particles/angmom", particles.angmom, zeros(Float32, 4, N))
-        _write_mat_if_different(gsd, "particles/image", particles.image, zeros(Int32, 3, N))
-        if !isempty(particles.type_shapes)
-            write_chunk(gsd, "particles/type_shapes", _encode_type_names(particles.type_shapes))
-        end
-    else
-        # Delta compression: only write changed data
-        _write_mat(gsd, "particles/position", particles.position)
-    end
-
-    # Bond-like sections
-    _write_bond_section(gsd, "bonds", bonds, is_frame_zero)
-    _write_bond_section(gsd, "angles", angles, is_frame_zero)
-    _write_bond_section(gsd, "dihedrals", dihedrals, is_frame_zero)
-    _write_bond_section(gsd, "impropers", impropers, is_frame_zero)
-    _write_bond_section(gsd, "pairs", pairs, is_frame_zero)
-
-    # Constraints
-    if is_frame_zero && constraints.N > 0
-        write_chunk(gsd, "constraints/N", constraints.N)
-        write_chunk(gsd, "constraints/value", constraints.value)
-        _write_mat(gsd, "constraints/group", constraints.group)
-    end
-
-    # Log data
-    for (key, val) in log_data
-        name = startswith(key, "log/") ? key : "log/$key"
-        write_chunk(gsd, name, val)
-    end
-
-    # State data
-    for (key, val) in state_data
-        name = startswith(key, "state/") ? key : "state/$key"
-        write_chunk(gsd, name, val)
+    for (prefix, entries) in (("log/", frame.log), ("state/", frame.state)), (key, val) in entries
+        write_chunk(gsd, startswith(key, prefix) ? key : prefix * key, val)
     end
 
     end_frame!(gsd)
-    if is_frame_zero
-        flush(gsd)
+    first === nothing && flush(gsd)  # later frames are compared with frame 0 on disk
+    return traj
+end
+
+"""Frame 0 as stored in the file, or `nothing` if it has not been written yet."""
+function _first_frame(traj::HOOMDTrajectory)
+    gsd = traj.gsd
+    wb = gsd._write_buffer
+    wb.current_frame == 0 && return nothing
+    if traj._first === nothing || traj._first[1] !== wb  # truncate! starts a new buffer
+        isempty(gsd.index) && flush(gsd)
+        # Read through the open handle, whatever mode it was opened in
+        reader = GSDFile(gsd.io, gsd.path, "r", gsd.header, gsd.index, gsd.names,
+                         gsd.name_to_id, true, nothing, gsd._file_end, gsd.max_write_buffer_size)
+        frame = HOOMDFrame(HOOMDTrajectory(reader, traj._schema_version), 0)
+        traj._first = (wb, HOOMDSnapshot(; (s => getproperty(frame, s) for s in _SECTIONS)...))
     end
+    return traj._first[2]
 end
 
-function _default_orientation(N)
-    ori = zeros(Float32, 4, N)
-    for i in 1:N
-        ori[1, i] = 1.0f0
+# Fields that frame 0 stores even if they have the default value
+const _FRAME0_FIELDS = (:dimensions, :box, :N, :types, :typeid, :position, :group, :value)
+
+function _write_section(gsd::GSDFile, section::Symbol, data, first)
+    N = _item_count(data)
+    N0 = first === nothing ? 0 : _item_count(first)
+    # What a reader assumes for chunks that are in neither this frame nor frame 0
+    default = first !== nothing && N == N0 ? first : _default_section(section, N)
+
+    for field in fieldnames(typeof(data))
+        name = "$section/$field"
+        value = getfield(data, field)
+        inherited = first !== nothing && chunk_exists(gsd, 0, name)
+        unchanged = field === :N ? N == N0 :
+                    isequal(value, getfield(inherited ? first : default, field))
+        required = field === :step ||
+                   (first === nothing && field in _FRAME0_FIELDS && !isempty(value) &&
+                    (N > 0 || section in (:configuration, :particles)))
+        unchanged && !required && continue
+
+        write_chunk(gsd, name, value isa Vector{String} ? _encode_type_names(value) : value)
     end
-    return ori
-end
-
-function _write_vec(gsd, name, data)
-    isempty(data) && return
-    write_chunk(gsd, name, data)
-end
-
-function _write_mat(gsd, name, data)
-    length(data) == 0 && return
-    write_chunk(gsd, name, data)
-end
-
-function _write_vec_if_different(gsd, name, data, default)
-    data == default && return
-    write_chunk(gsd, name, data)
-end
-
-function _write_mat_if_different(gsd, name, data, default)
-    data == default && return
-    write_chunk(gsd, name, data)
-end
-
-function _write_if_different_vec(gsd, name, data, default)
-    data == default && return
-    write_chunk(gsd, name, data)
-end
-
-function _write_bond_section(gsd, prefix, bd, is_frame_zero)
-    is_frame_zero || return
-    bd.N > 0 || return
-    write_chunk(gsd, "$prefix/N", bd.N)
-    if !isempty(bd.types)
-        write_chunk(gsd, "$prefix/types", _encode_type_names(bd.types))
-    end
-    _write_vec(gsd, "$prefix/typeid", bd.typeid)
-    _write_mat(gsd, "$prefix/group", bd.group)
 end
 
 """

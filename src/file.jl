@@ -158,6 +158,9 @@ Base.isopen(f::GSDFile) = f.is_open
 function Base.close(f::GSDFile)
     if f.is_open
         if f.mode in ("w", "x", "a", "r+") && f._write_buffer !== nothing
+            # Store a frame that was not ended
+            wb = f._write_buffer
+            any(e -> e.frame == wb.current_frame, wb.entries) && end_frame!(f)
             flush(f)
         end
         close(f.io)
