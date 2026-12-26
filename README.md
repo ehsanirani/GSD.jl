@@ -172,3 +172,7 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 - [GSD file format specification](https://gsd.readthedocs.io/en/stable/specification.html)
 - [Reference implementation (C/Python)](https://github.com/glotzerlab/gsd)
 - [HOOMD-blue](https://hoomd-blue.readthedocs.io/)
+
+## License
+
+[MIT](LICENSE)
