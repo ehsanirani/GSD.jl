@@ -167,6 +167,35 @@
         end
     end
 
+    @testset "Schema 2.x with double precision" begin
+        mktempdir() do dir
+            path = joinpath(dir, "double.gsd")
+            position = rand(3, 2)
+            write_double(version) = open(GSDFile, path, "w"; schema="hoomd", schema_version=version) do f
+                write_chunk(f, "configuration/box", [10.1, 10.1, 10.1, 0, 0, 0])
+                write_chunk(f, "particles/N", UInt32(2))
+                write_chunk(f, "particles/position", position)
+                write_chunk(f, "particles/mass", [2.1, 3.1])
+                write_chunk(f, "constraints/N", UInt32(1))
+                write_chunk(f, "constraints/value", [1.1])
+                end_frame!(f)
+            end
+
+            write_double((2, 0))
+            open(HOOMDTrajectory, path) do traj
+                @test validate(traj[1])
+                @test traj[1].configuration.box == Float32[10.1, 10.1, 10.1, 0, 0, 0]
+                @test traj[1].particles.position == Float32.(position)
+                @test traj[1].particles.mass == Float32[2.1, 3.1]
+                @test traj[1].constraints.value == Float32[1.1]
+                @test read_chunk(traj.gsd, 0, "particles/position") == position
+            end
+
+            write_double((3, 0))
+            @test_throws GSDVersionError HOOMDTrajectory(path)
+        end
+    end
+
     @testset "HOOMD write round-trip" begin
         path = tempname() * ".gsd"
         try

@@ -11,7 +11,11 @@ HOOMDTrajectory(gsd::GSDFile, sv::Tuple{Int,Int}) = HOOMDTrajectory(gsd, sv, not
 """
     HOOMDTrajectory(path, [mode="r"]; kwargs...)
 
-Open a HOOMD GSD trajectory file.
+Open a HOOMD GSD trajectory file (schema version 1.x or 2.x).
+
+Schema 2.x files may store double precision. Frames hold `Float32` data, so such values
+are rounded, also when a frame is copied with `append!`. Use `read_chunk(traj.gsd, ...)`
+for the stored values.
 """
 function HOOMDTrajectory(path::AbstractString, mode::AbstractString="r"; kwargs...)
     if mode in ("w", "x")
@@ -29,7 +33,7 @@ function HOOMDTrajectory(path::AbstractString, mode::AbstractString="r"; kwargs.
         throw(InvalidGSDFile("not a HOOMD GSD file (schema: \"$(schema(gsd))\")"))
     end
     sv = schema_version(gsd)
-    if sv[1] < 1 || sv[1] >= 2
+    if sv[1] < 1 || sv[1] >= 3
         close(gsd)
         throw(GSDVersionError("unsupported HOOMD schema version: $(sv[1]).$(sv[2])"))
     end

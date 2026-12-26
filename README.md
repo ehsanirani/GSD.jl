@@ -162,7 +162,7 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 ## Compatibility
 
 - GSD format versions 1.x and 2.x (writes v2.1)
-- HOOMD schema version 1.x
+- Reads HOOMD schema versions 1.x and 2.x (writes 1.4 by default). Double-precision data in 2.x files is rounded to `Float32` in frames; `read_chunk` returns the stored values
 - Tested with [OVITO](https://www.ovito.org/) for visualization
 - Developed and tested with Julia 1.12
 
