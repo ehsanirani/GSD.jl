@@ -152,36 +152,29 @@ function _get_particle_count(frame::HOOMDFrame)
     return UInt32(N_data)
 end
 
+# Per-item arrays are inherited from frame 0 only if it holds the same number of items.
+# Otherwise `data` keeps its defaults.
+function _read_items!(data, frame::HOOMDFrame, prefix::String, fields)
+    N0 = something(_read_chunk_direct(HOOMDFrame(frame.traj, 0), "$prefix/N"), 0)
+    read = N0 == data.N ? _read_chunk_or_fallback : _read_chunk_direct
+    for field in fields
+        chunk = read(frame, "$prefix/$field")
+        chunk === nothing && continue
+        # read_chunk returns a scalar for a single value
+        setproperty!(data, field, chunk isa Number ? [chunk] : chunk)
+    end
+    return data
+end
+
 function _get_particles(frame::HOOMDFrame)
-    N = _get_particle_count(frame)
-    pd = ParticleData(N=N)
+    pd = ParticleData(N=_get_particle_count(frame))
 
     types_raw = _read_chunk_or_fallback(frame, "particles/types")
     types_raw !== nothing && (pd.types = _decode_types(types_raw))
 
-    for (field, name, default_fn) in [
-        (:typeid,          "particles/typeid",          n -> zeros(UInt32, n)),
-        (:mass,            "particles/mass",            n -> ones(Float32, n)),
-        (:charge,          "particles/charge",          n -> zeros(Float32, n)),
-        (:diameter,        "particles/diameter",        n -> ones(Float32, n)),
-        (:body,            "particles/body",            n -> fill(Int32(-1), n)),
-    ]
-        data = _read_chunk_or_fallback(frame, name)
-        data !== nothing && setfield!(pd, field, data)
-    end
-
-    for (field, name, dims) in [
-        (:position,        "particles/position",        3),
-        (:velocity,        "particles/velocity",        3),
-        (:acceleration,    "particles/acceleration",    3),
-        (:moment_inertia,  "particles/moment_inertia",  3),
-        (:image,           "particles/image",           3),
-        (:orientation,     "particles/orientation",     4),
-        (:angmom,          "particles/angmom",          4),
-    ]
-        data = _read_chunk_or_fallback(frame, name)
-        data !== nothing && setfield!(pd, field, data)
-    end
+    _read_items!(pd, frame, "particles",
+                 (:typeid, :position, :orientation, :velocity, :acceleration, :mass, :charge,
+                  :diameter, :body, :moment_inertia, :angmom, :image))
 
     type_shapes_raw = _read_chunk_or_fallback(frame, "particles/type_shapes")
     if type_shapes_raw !== nothing
@@ -192,38 +185,18 @@ function _get_particles(frame::HOOMDFrame)
 end
 
 function _get_bond_section(frame::HOOMDFrame, prefix::String, M::Int)
-    bd = BondData(N=0, M=M)
-    N_data = _read_chunk_or_fallback(frame, "$prefix/N")
-    N_data === nothing && return bd
-
-    bd.N = UInt32(N_data)
+    N = something(_read_chunk_or_fallback(frame, "$prefix/N"), 0)
+    bd = BondData(; N, M)
 
     types_raw = _read_chunk_or_fallback(frame, "$prefix/types")
     types_raw !== nothing && (bd.types = _decode_types(types_raw))
 
-    typeid = _read_chunk_or_fallback(frame, "$prefix/typeid")
-    typeid !== nothing && (bd.typeid = typeid)
-
-    group = _read_chunk_or_fallback(frame, "$prefix/group")
-    group !== nothing && (bd.group = group)
-
-    return bd
+    return _read_items!(bd, frame, prefix, (:typeid, :group))
 end
 
 function _get_constraints(frame::HOOMDFrame)
-    cd = ConstraintData(N=0)
-    N_data = _read_chunk_or_fallback(frame, "constraints/N")
-    N_data === nothing && return cd
-
-    cd.N = UInt32(N_data)
-
-    val = _read_chunk_or_fallback(frame, "constraints/value")
-    val !== nothing && (cd.value = val)
-
-    grp = _read_chunk_or_fallback(frame, "constraints/group")
-    grp !== nothing && (cd.group = grp)
-
-    return cd
+    N = something(_read_chunk_or_fallback(frame, "constraints/N"), 0)
+    return _read_items!(ConstraintData(; N), frame, "constraints", (:value, :group))
 end
 
 function _get_log(frame::HOOMDFrame)

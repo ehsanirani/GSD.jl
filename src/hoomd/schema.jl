@@ -14,7 +14,7 @@ end
 
 """Encode a Vector{String} into a UInt8 matrix (M×N), null-padded, matching HOOMD convention."""
 function _encode_type_names(names::Vector{String})
-    isempty(names) && return zeros(UInt8, 1, 0)
+    isempty(names) && return zeros(UInt8, 2, 0)  # 2 rows: a chunk with M=1 reads back as a vector
     M = maximum(ncodeunits, names) + 1  # +1 for null terminator
     N = length(names)
     mat = zeros(UInt8, M, N)
@@ -27,12 +27,14 @@ function _encode_type_names(names::Vector{String})
     return mat
 end
 
-"""Decode CHARACTER type (Vector{String}) or UInt8 matrix into Vector{String}."""
+"""Decode CHARACTER type (Vector{String}) or a byte matrix into Vector{String}."""
 function _decode_types(data)
     if data isa Vector{String}
         return data
     elseif data isa Matrix{UInt8}
         return _decode_type_names(data)
+    elseif data isa Matrix{Int8}  # written by gsd-python
+        return _decode_type_names(collect(reinterpret(UInt8, data)))
     else
         error("unexpected type for types chunk: $(typeof(data))")
     end

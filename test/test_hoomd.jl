@@ -220,4 +220,39 @@
             rm(path, force=true)
         end
     end
+
+    @testset "Files with omitted defaults" begin
+        # gsd-python leaves out default values and stores type names as Int8
+        mktempdir() do dir
+            path = joinpath(dir, "sparse.gsd")
+            open(HOOMDTrajectory, path, "w") do traj
+                f = traj.gsd
+                write_chunk(f, "particles/N", UInt32(2))
+                write_chunk(f, "particles/types",
+                            reinterpret(Int8, GSD._encode_type_names(["A", "Bee"])))
+                write_chunk(f, "particles/mass", Float32[2, 3])
+                write_chunk(f, "bonds/N", UInt32(1))
+                write_chunk(f, "bonds/group", UInt32[0; 1;;])
+                write_chunk(f, "constraints/N", UInt32(1))
+                write_chunk(f, "constraints/value", Float32[1.5])
+                end_frame!(f)
+                write_chunk(f, "particles/N", UInt32(1))
+                write_chunk(f, "particles/charge", Float32[4])
+                write_chunk(f, "bonds/N", UInt32(0))
+                end_frame!(f)
+            end
+
+            open(HOOMDTrajectory, path) do traj
+                @test traj[1].particles.types == ["A", "Bee"]
+                @test traj[1].bonds.typeid == [0]
+                @test traj[1].constraints.value == [1.5]
+                # Frame 0 has another particle count: its arrays are not inherited
+                p = traj[2].particles
+                @test p.types == ["A", "Bee"]
+                @test p.mass == [1]
+                @test p.charge == [4]
+                @test size(traj[2].bonds.group) == (2, 0)
+            end
+        end
+    end
 end
