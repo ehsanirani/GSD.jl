@@ -61,6 +61,7 @@ end
 - A snapshot describes the complete state, so keep one and update it in the loop. If a later snapshot has no bonds, that frame has no bonds.
 - Data equal to the first frame is not stored again, so the topology above is written once.
 - `append!` checks array sizes and indices before writing.
+- Put every `log` name in the first frame. If a name first appears later, OVITO rejects the file, gsd-python fails on later frames that lack it, and `read_log` skips it.
 - Use mode `"a"` to continue an existing file.
 
 ### Reading log data
@@ -164,7 +165,7 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 - GSD format versions 1.x and 2.x (writes v2.1)
 - Reads HOOMD schema versions 1.x and 2.x (writes 1.4 by default). Double-precision data in 2.x files is rounded to `Float32` in frames; `read_chunk` returns the stored values
 - Tested with [OVITO](https://www.ovito.org/) for visualization
-- Developed and tested with Julia 1.12
+- Developed and tested with Julia 1.12 and 1.13
 
 ## References
 
