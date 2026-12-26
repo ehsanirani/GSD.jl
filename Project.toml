@@ -1,6 +1,6 @@
 name = "GSD"
 uuid = "c2f358cc-27b3-4ff2-9949-19475b7a0036"
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 
