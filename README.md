@@ -33,43 +33,35 @@ end
 
 ### Writing a HOOMD trajectory
 
+Put the data in a `HOOMDSnapshot` and append it. Here a bead-spring chain:
+
 ```julia
 using GSD
 
-open(HOOMDTrajectory, "output.gsd", "w"; schema_version=(1, 4)) do traj
-    N = 100
+N = 100
+snap = HOOMDSnapshot(particles=ParticleData(; N), bonds=BondData(N=N - 1))
+snap.configuration.box = [50, 50, 50, 0, 0, 0]  # Lx, Ly, Lz, xy, xz, yz
+snap.particles.types = ["A", "B"]
+snap.particles.typeid = rand(0:1, N)            # 0-based
+snap.bonds.types = ["backbone"]
+snap.bonds.group = [(0:N-2)'; (1:N-1)']         # 2×(N-1), 0-based particle indices
 
-    for step in 0:99
-        cfg = ConfigurationData()
-        cfg.step = UInt64(step * 1000)
-        cfg.box = Float32[10, 10, 10, 0, 0, 0]
-
-        particles = ParticleData(N=N)
-        particles.types = ["A", "B"]
-        particles.typeid = UInt32.(rand(0:1, N))
-        particles.position = randn(Float32, 3, N)
-
-        bonds = BondData(N=0, M=2)
-
-        # Write directly through the file layer
-        gsd = traj.gsd
-        is_first = (nframes(gsd) == 0)
-
-        write_chunk(gsd, "configuration/step", cfg.step)
-        if is_first
-            write_chunk(gsd, "configuration/dimensions", cfg.dimensions)
-            write_chunk(gsd, "configuration/box", cfg.box)
-            write_chunk(gsd, "particles/N", particles.N)
-            write_chunk(gsd, "particles/types",
-                        GSD._encode_type_names(particles.types))
-            write_chunk(gsd, "particles/typeid", particles.typeid)
-        end
-        write_chunk(gsd, "particles/position", particles.position)
-        end_frame!(gsd)
-        is_first && flush(gsd)
+open(HOOMDTrajectory, "output.gsd", "w") do traj
+    for step in 0:1000:99_000
+        snap.configuration.step = step
+        snap.particles.position = randn(3, N)   # 3×N
+        snap.particles.image = zeros(Int, 3, N)
+        snap.log["energy"] = rand()
+        append!(traj, snap)
     end
 end
 ```
+
+- Every section of a snapshot is optional and starts with the HOOMD defaults. Assigned values are converted to the stored type (`Float32`, `UInt32`, ...).
+- A snapshot describes the complete state, so keep one and update it in the loop. If a later snapshot has no bonds, that frame has no bonds.
+- Data equal to the first frame is not stored again, so the topology above is written once.
+- `append!` checks array sizes and indices before writing.
+- Use mode `"a"` to continue an existing file.
 
 ### Reading log data
 
@@ -140,7 +132,8 @@ end
 | Slicing | `traj[5:10]` returns `HOOMDTrajectoryView` |
 | Frame-0 inheritance | Automatic fallback for missing chunks |
 | Read log time-series | `read_log(path; scalar_only, pattern)` |
-| Write frames | `append!(traj, frame)` / `extend!(traj, iterable)` |
+| Build a frame in memory | `HOOMDSnapshot(; particles, bonds, ...)` |
+| Write frames (snapshots or frames of another file) | `append!(traj, frame)` / `extend!(traj, iterable)` |
 | Validate | `validate(frame)` |
 | Box matrix | `box_matrix(frame.configuration.box)` |
 
@@ -148,6 +141,7 @@ end
 
 ### Data Types
 
+- `HOOMDSnapshot` -- a frame in memory, with the same properties as `HOOMDFrame`
 - `ConfigurationData` -- step, dimensions, box
 - `ParticleData` -- N, types, typeid, position, orientation, velocity, acceleration, mass, charge, diameter, body, moment_inertia, angmom, image, type_shapes
 - `BondData` (also `AngleData`, `DihedralData`, `ImproperData`, `PairData`) -- N, types, typeid, group
