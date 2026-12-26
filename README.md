@@ -175,4 +175,4 @@ Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Parts of the design follow the original GSD library (BSD 2-Clause), see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
