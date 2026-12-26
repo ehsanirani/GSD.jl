@@ -21,7 +21,7 @@ export write_chunk, end_frame!, write_header
 export truncate!, upgrade!
 
 # HOOMD exports
-export HOOMDTrajectory, HOOMDFrame, HOOMDTrajectoryView
+export HOOMDTrajectory, HOOMDFrame, HOOMDTrajectoryView, HOOMDSnapshot
 export ConfigurationData, ParticleData, BondData, AngleData, DihedralData
 export ImproperData, ConstraintData, PairData
 export validate, box_matrix, read_log, extend!
