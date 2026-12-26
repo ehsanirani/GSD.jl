@@ -3,7 +3,8 @@
 mutable struct HOOMDTrajectory
     gsd::GSDFile
     _schema_version::Tuple{Int,Int}
-    _first::Union{Nothing,HOOMDSnapshot}  # frame 0, cached when appending
+    # Frame 0, cached when appending, and the write buffer it belongs to
+    _first::Union{Nothing,Tuple{WriteBuffer,HOOMDSnapshot}}
 end
 
 HOOMDTrajectory(gsd::GSDFile, sv::Tuple{Int,Int}) = HOOMDTrajectory(gsd, sv, nothing)
@@ -281,6 +282,12 @@ function validate(frame::Union{HOOMDFrame,HOOMDSnapshot})
         end
     end
 
+    for (section, entries) in (("log", frame.log), ("state", frame.state)), (key, val) in entries
+        val isa Vector{String} && continue
+        val isa Union{Number,AbstractVector,AbstractMatrix} && haskey(_JULIA_TO_GSD, eltype(val)) ||
+            error("$section entry \"$key\" has a type that GSD cannot store: $(typeof(val))")
+    end
+
     return true
 end
 
@@ -393,17 +400,17 @@ end
 """Frame 0 as stored in the file, or `nothing` if it has not been written yet."""
 function _first_frame(traj::HOOMDTrajectory)
     gsd = traj.gsd
-    if gsd._write_buffer.current_frame == 0
-        traj._first = nothing
-    elseif traj._first === nothing
+    wb = gsd._write_buffer
+    wb.current_frame == 0 && return nothing
+    if traj._first === nothing || traj._first[1] !== wb  # truncate! starts a new buffer
         isempty(gsd.index) && flush(gsd)
         # Read through the open handle, whatever mode it was opened in
         reader = GSDFile(gsd.io, gsd.path, "r", gsd.header, gsd.index, gsd.names,
                          gsd.name_to_id, true, nothing, gsd._file_end, gsd.max_write_buffer_size)
         frame = HOOMDFrame(HOOMDTrajectory(reader, traj._schema_version), 0)
-        traj._first = HOOMDSnapshot(; (s => getproperty(frame, s) for s in _SECTIONS)...)
+        traj._first = (wb, HOOMDSnapshot(; (s => getproperty(frame, s) for s in _SECTIONS)...))
     end
-    return traj._first
+    return traj._first[2]
 end
 
 # Fields that frame 0 stores even if they have the default value

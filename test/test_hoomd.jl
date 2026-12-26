@@ -418,6 +418,45 @@
                 end
             end
 
+            # Chunks added to a frame through the file layer, with frame 0 still buffered
+            for n in (1, 3)
+                open(HOOMDTrajectory, path, "w") do traj
+                    f = traj.gsd
+                    write_chunk(f, "configuration/step", UInt64(0))
+                    write_chunk(f, "particles/N", UInt32(2))
+                    write_chunk(f, "particles/position", zeros(Float32, 3, 2))
+                    end_frame!(f)
+                    foreach(i -> write_chunk(f, "log/e$i", Float64(i)), 1:n)
+                    snap = HOOMDSnapshot(particles=ParticleData(N=2))
+                    snap.configuration.step = 7
+                    snap.particles.position = fill(8, 3, 2)
+                    append!(traj, snap)
+                end
+                open(HOOMDTrajectory, path) do traj
+                    @test length(traj) == 2
+                    @test traj[2].configuration.step == 7
+                    @test traj[2].particles.position == fill(8, 3, 2)
+                    @test traj[2].log == Dict("e$i" => i for i in 1:n)
+                end
+            end
+
+            # truncate! followed by a new frame 0 through the file layer
+            open(HOOMDTrajectory, path, "w") do traj
+                snap = HOOMDSnapshot(particles=ParticleData(N=2))
+                snap.particles.position = fill(8, 3, 2)
+                append!(traj, snap)
+                append!(traj, snap)
+                truncate!(traj.gsd)
+                write_chunk(traj.gsd, "particles/N", UInt32(2))
+                write_chunk(traj.gsd, "particles/position", zeros(Float32, 3, 2))
+                end_frame!(traj.gsd)
+                append!(traj, snap)
+            end
+            open(HOOMDTrajectory, path) do traj
+                @test length(traj) == 2
+                @test traj[2].particles.position == fill(8, 3, 2)
+            end
+
             # Frame 0 written through the file layer and still buffered
             open(HOOMDTrajectory, path, "w") do traj
                 write_chunk(traj.gsd, "particles/N", UInt32(1))
@@ -446,11 +485,15 @@
                     invalid(s -> s.angles = BondData(N=1, M=2)),
                     invalid(s -> s.constraints.value = [1]),
                     invalid(s -> s.configuration.box = [1, 1, 1]),
+                    invalid(s -> s.log["flag"] = true),
+                    invalid(s -> s.state["name"] = "a"),
+                    invalid(s -> s.log["tensor"] = zeros(2, 2, 2)),
                 )
                     @test_throws ErrorException append!(traj, snap)
                 end
+                @test isempty(find_chunk_names(traj.gsd))  # nothing was written so far
                 @test append!(traj, chain_snapshot(4)) === traj
-                @test length(traj) == 1  # nothing was written for the rejected frames
+                @test length(traj) == 1
             end
             open(HOOMDTrajectory, path) do traj
                 @test_throws ArgumentError append!(traj, chain_snapshot(4))
