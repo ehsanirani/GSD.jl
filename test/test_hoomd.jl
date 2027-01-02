@@ -325,6 +325,78 @@
         end
     end
 
+    @testset "Frames with one particle" begin
+        mktempdir() do dir
+            path = joinpath(dir, "grow.gsd")
+            # One particle, then three, then one again. No field has its default value.
+            snaps = map((1, 3, 1)) do n
+                snap = chain_snapshot(n)
+                snap.log["energy"] = 1.25
+                snap.log["particles/length"] = fill(2.5f0, n)
+                snap.log["particles/force"] = rand(3, n)
+                return snap
+            end
+            write_frames(path, snaps)
+
+            open(HOOMDTrajectory, path) do traj
+                for (frame, snap) in zip(traj, snaps)
+                    @test same_frame(frame, snap)
+                    @test frame.log["particles/length"] isa Vector{Float32}
+                    @test frame.log["energy"] === 1.25
+                    @test validate(frame)
+                end
+                # The file layer does not know about items
+                @test read_chunk(traj.gsd, 0, "log/particles/length") === 2.5f0
+            end
+
+            logs = read_log(path)
+            @test logs["log/particles/length"] == [fill(2.5f0, n) for n in (1, 3, 1)]
+            @test all(v -> v isa Vector{Float32}, logs["log/particles/length"])
+            @test logs["log/energy"] isa Vector{Float64}
+            @test keys(read_log(path; scalar_only=true)) == Set(["configuration/step", "log/energy"])
+
+            # Copying the frames keeps the logs
+            copy_path = joinpath(dir, "copy.gsd")
+            open(traj -> write_frames(copy_path, traj), HOOMDTrajectory, path)
+            open(traj -> (@test all(splat(same_frame), zip(traj, snaps))), HOOMDTrajectory, copy_path)
+        end
+    end
+
+    @testset "Per-item logs of other sections" begin
+        mktempdir() do dir
+            path = joinpath(dir, "items.gsd")
+            sections = (:bonds => 2, :angles => 3, :dihedrals => 4, :impropers => 4, :pairs => 2)
+            snap = HOOMDSnapshot(particles=ParticleData(N=4), constraints=ConstraintData(N=1))
+            snap.constraints.group = [0; 1;;]
+            snap.log["constraints/a"] = [0.5]
+            for (section, M) in sections
+                setproperty!(snap, section, BondData(; N=1, M))
+                snap.log["$section/a"] = [0.5]
+            end
+            snap.log["particles/total"] = 3.0  # one value for four particles
+            snap.log["bondsaw/a"] = 4.0        # not a section
+            write_frames(path, [snap])
+            open(traj -> (@test traj[1].log == snap.log), HOOMDTrajectory, path)
+        end
+    end
+
+    @testset "Per-item log inherited from frame 0" begin
+        mktempdir() do dir
+            path = joinpath(dir, "inherited.gsd")
+            # The item count of frame 0 decides, as its value is read
+            for (counts, value) in (((1, 2), [2.5]), ((2, 1), 2.5))
+                first, second = (HOOMDSnapshot(particles=ParticleData(; N)) for N in counts)
+                first.log["particles/a"] = value
+                write_frames(path, [first, second])
+                open(HOOMDTrajectory, path) do traj
+                    @test traj[1].log["particles/a"] == value
+                    @test traj[2].log["particles/a"] == value
+                end
+                @test read_log(path)["log/particles/a"] == [value, value]
+            end
+        end
+    end
+
     @testset "Snapshot defaults are not stored" begin
         mktempdir() do dir
             path = joinpath(dir, "defaults.gsd")

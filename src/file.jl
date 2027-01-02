@@ -69,7 +69,7 @@ end
     read_chunk(f::GSDFile, frame::Integer, name::AbstractString) -> Array
 
 Read a data chunk from the file. Returns:
-- A scalar for N=1, M=1
+- A scalar for N=1, M=1, also if the chunk was written from a one-element vector
 - A Vector for M=1
 - A Matrix (M×N, column-major) for M>1
 For CHARACTER type (type 11), returns a `Vector{String}` by splitting on null bytes.

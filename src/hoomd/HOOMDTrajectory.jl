@@ -207,6 +207,25 @@ function _get_constraints(frame::HOOMDFrame)
     return _read_items!(ConstraintData(; N), frame, "constraints", (:value, :group))
 end
 
+# Logs with one value per item are named after their section, e.g. "log/particles/energy"
+const _ITEM_LOG = r"^log/(particles|bonds|angles|dihedrals|impropers|constraints|pairs)/"
+
+"""
+Read a log chunk of this frame or of frame 0, or return `nothing`. `read_chunk` returns a
+scalar for a single value. Here, a per-item log of a section with one item is a vector, as
+it is for any other number of items.
+"""
+function _read_log_chunk(frame::HOOMDFrame, name::String)
+    stored = chunk_exists(frame.traj.gsd, frame.frame_idx, name)
+    # The item count must come from the frame that holds the chunk
+    source = stored ? frame : HOOMDFrame(frame.traj, 0)
+    data = _read_chunk_direct(source, name)
+    data isa Number || return data
+    m = match(_ITEM_LOG, name)
+    m === nothing && return data
+    return _read_chunk_or_fallback(source, "$(m[1])/N") == 1 ? [data] : data
+end
+
 function _get_log(frame::HOOMDFrame)
     f = frame.traj.gsd
     idx = frame.frame_idx
@@ -214,7 +233,7 @@ function _get_log(frame::HOOMDFrame)
     result = Dict{String,Any}()
     for name in log_names
         key = name[5:end]  # strip "log/"
-        data = _read_chunk_or_fallback(frame, name)
+        data = _read_log_chunk(frame, name)
         data !== nothing && (result[key] = data)
     end
     return result
@@ -298,6 +317,8 @@ end
 
 Read all `log/*` and `configuration/step` chunks across all frames into a
 `Dict{String, Vector}`. Each key maps to a vector of values, one per frame.
+Values have the same type as in `frame.log`: a per-item log (`log/particles/*`,
+`log/bonds/*`, ...) is a vector also in frames with one item.
 
 - `scalar_only=true`: only include scalar quantities
 - `pattern`: glob-like filter on log key names (supports `*` wildcard)
@@ -330,7 +351,7 @@ function read_log(path::AbstractString; scalar_only::Bool=false, pattern::Abstra
         for name in log_names
             key = name  # keep full name
             # Read first frame to check type/shape
-            first_data = _read_chunk_or_fallback(traj[1], name)
+            first_data = _read_log_chunk(traj[1], name)
             first_data === nothing && continue
 
             if scalar_only
@@ -342,7 +363,7 @@ function read_log(path::AbstractString; scalar_only::Bool=false, pattern::Abstra
 
             values = Vector{Any}(undef, n)
             for i in 1:n
-                data = _read_chunk_or_fallback(traj[i], name)
+                data = _read_log_chunk(traj[i], name)
                 values[i] = data
             end
 
