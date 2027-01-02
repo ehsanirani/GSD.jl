@@ -160,6 +160,8 @@ end
 
 Matrices use Julia's column-major layout: `position[:, i]` gives the coordinates of particle `i`.
 
+A file does not record whether a single value was written as a scalar or as a one-element vector, so `read_chunk` always returns a scalar for it. The HOOMD layer knows the number of items: in frames and in `read_log`, per-item data (the fields of `particles`, `bonds`, ... and logs named `log/particles/*`, `log/bonds/*`, ...) is a vector also if there is only one item.
+
 ## Compatibility
 
 - GSD format versions 1.x and 2.x (writes v2.1)
